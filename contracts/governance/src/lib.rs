@@ -284,12 +284,19 @@ impl GovernanceContract {
             }
         }
 
-        // Cooldown check
+        // Cooldown check.
+        //
+        // The cooldown is enforced purely against on-chain state: the last
+        // proposal timestamp is persisted in contract storage keyed by the
+        // proposer address, and "now" is read from the ledger timestamp. No
+        // caller-supplied or browser-side state is consulted, so the cooldown
+        // spans wallet disconnect/reconnect sessions as long as the same
+        // address is used. `saturating_add` avoids overflow for large cooldowns.
         let cooldown = GovernanceStorage::proposal_cooldown(&env);
         if cooldown > 0 {
             let now = env.ledger().timestamp();
             if let Some(last) = GovernanceStorage::last_proposal_time(&env, &proposer) {
-                if now < last + cooldown {
+                if now < last.saturating_add(cooldown) {
                     return Err(ContractError::ProposalCooldown);
                 }
             }
@@ -1277,6 +1284,86 @@ mod update_min_proposal_balance_tests {
         let result = GovernanceContract::update_min_proposal_balance(env.clone(), admin, -1);
         assert_eq!(result, Err(ContractError::InsufficientBalance));
         assert_eq!(GovernanceStorage::min_proposal_balance(&env), 100);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cooldown enforcement across wallet reconnect sessions (issue #553)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod cooldown_reconnect_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::{String, Vec};
+
+    const COOLDOWN: u64 = 3_600;
+
+    fn setup(env: &Env) -> (Address, Address) {
+        let admin = Address::generate(env);
+        let token = Address::generate(env);
+        GovernanceContract::initialize(
+            env.clone(),
+            admin.clone(),
+            token,
+            0,
+            COOLDOWN,
+            0,
+            false,
+            None,
+            0,
+            0,
+        )
+        .unwrap();
+        (admin, Address::generate(env))
+    }
+
+    fn create(env: &Env, proposer: &Address) -> Result<u64, ContractError> {
+        GovernanceContract::create_proposal(
+            env.clone(),
+            proposer.clone(),
+            String::from_str(env, "Title"),
+            String::from_str(env, "Description"),
+            1,
+            3_600,
+            None,
+            None,
+            Vec::new(env),
+        )
+    }
+
+    #[test]
+    fn cooldown_spans_wallet_disconnect_reconnect() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(1_000);
+        let (_admin, proposer) = setup(&env);
+
+        // Session 1: create a proposal.
+        assert_eq!(create(&env, &proposer), Ok(0));
+
+        // Simulate wallet disconnect/reconnect: the same address returns in a
+        // later session. Cooldown state lives on-chain, so it still applies.
+        env.ledger().set_timestamp(1_000 + COOLDOWN - 1);
+        assert_eq!(create(&env, &proposer), Err(ContractError::ProposalCooldown));
+
+        // Once the cooldown window has elapsed, a new proposal succeeds.
+        env.ledger().set_timestamp(1_000 + COOLDOWN);
+        assert_eq!(create(&env, &proposer), Ok(1));
+    }
+
+    #[test]
+    fn cooldown_is_per_proposer_address() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(1_000);
+        let (_admin, proposer) = setup(&env);
+        let other = Address::generate(&env);
+
+        assert_eq!(create(&env, &proposer), Ok(0));
+
+        // A different address is not subject to the first proposer's cooldown.
+        assert_eq!(create(&env, &other), Ok(1));
     }
 }
 
