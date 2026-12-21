@@ -116,12 +116,38 @@ pub enum ProposalState {
     ExecutionFailed,
 }
 
+/// Governance parameter that can be updated through a governance proposal.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GovernanceParam {
+    /// Minimum quorum required for a proposal to pass.
+    Quorum,
+    /// Cooldown period (in seconds) between proposal creations.
+    Cooldown,
+    /// Minimum token balance required to create a proposal.
+    MinBalance,
+}
+
+/// On-chain governance parameter update payload.
+///
+/// Carried by a proposal and applied on execution by calling the matching
+/// `update_*` entry point on the governance contract itself.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GovernanceParamUpdate {
+    pub param: GovernanceParam,
+    pub value: i128,
+}
+
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct ExecutionPayload {
     pub contract: Address,
     pub action: Symbol,
     pub args: Vec<Val>,
+    /// Optional governance parameter update applied on execution.
+    /// `None` for payloads that do not modify governance parameters.
+    pub governance_param_update: Option<GovernanceParamUpdate>,
 }
 
 #[contracttype]

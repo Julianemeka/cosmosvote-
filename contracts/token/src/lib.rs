@@ -19,6 +19,9 @@ use events::TokenEvents;
 use storage::TokenStorage;
 use types::ContractError;
 
+/// Maximum number of recipients accepted in a single `airdrop` call.
+pub const MAX_AIRDROP_BATCH: u32 = 50;
+
 #[contract]
 pub struct TokenContract;
 
@@ -257,6 +260,57 @@ impl TokenContract {
         TokenStorage::set_balance(&env, &to, bal + amount);
 
         TokenEvents::minted(&env, &admin, &to, amount);
+        Ok(())
+    }
+
+    /// Distribute newly minted tokens to many recipients in a single call.
+    ///
+    /// Admin only. The batch is bounded by [`MAX_AIRDROP_BATCH`]; empty or
+    /// oversized batches are rejected. All amounts are validated and summed
+    /// before any state is mutated, so a failing batch leaves balances and
+    /// total supply untouched. Total supply is written once at the end.
+    pub fn airdrop(
+        env: Env,
+        admin: Address,
+        recipients: Vec<(Address, i128)>,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+        Self::assert_not_paused(&env)?;
+
+        let count = recipients.len();
+        if count == 0 || count > MAX_AIRDROP_BATCH {
+            return Err(ContractError::InvalidAmount);
+        }
+
+        // Validate and sum all amounts up front (checked arithmetic).
+        let mut total: i128 = 0;
+        for entry in recipients.iter() {
+            let (_, amount) = entry;
+            Self::validate_amount(amount)?;
+            total = total
+                .checked_add(amount)
+                .ok_or(ContractError::InvalidAmount)?;
+        }
+
+        let supply = TokenStorage::total_supply(&env);
+        let new_supply = supply
+            .checked_add(total)
+            .ok_or(ContractError::InvalidAmount)?;
+
+        // Credit each recipient and emit an individual Minted event.
+        for entry in recipients.iter() {
+            let (to, amount) = entry;
+            let bal = TokenStorage::balance(&env, &to);
+            let new_bal = bal
+                .checked_add(amount)
+                .ok_or(ContractError::InvalidAmount)?;
+            TokenStorage::set_balance(&env, &to, new_bal);
+            TokenEvents::minted(&env, &admin, &to, amount);
+        }
+
+        // Single atomic total-supply update.
+        TokenStorage::set_total_supply(&env, new_supply);
         Ok(())
     }
 

@@ -22,4 +22,7 @@ pub enum ContractError {
     NotPendingAdmin      = 51,
     ContractPaused       = 60,
     NotPaused            = 61,
+    AirdropBatchTooLarge = 70,
+    AirdropEmptyBatch    = 71,
+    SupplyOverflow       = 72,
 }

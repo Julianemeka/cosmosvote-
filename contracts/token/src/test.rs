@@ -272,6 +272,102 @@ fn test_mint_non_admin_fails() {
     assert_eq!(result, Err(Ok(ContractError::NotAdmin)));
 }
 
+// ---------------------------------------------------------------------------
+// Airdrop (issue #575)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_airdrop_partial_batch() {
+    let env = Env::default();
+    let (token, admin, _) = setup(&env);
+
+    let mut recipients = soroban_sdk::Vec::new(&env);
+    let mut expected_total: i128 = 0;
+    let mut expected_balances = soroban_sdk::Vec::new(&env);
+    for i in 0..5i128 {
+        let recipient = Address::generate(&env);
+        let amount = (i + 1) * 1_000_000;
+        recipients.push_back((recipient.clone(), amount));
+        expected_balances.push_back((recipient, amount));
+        expected_total += amount;
+    }
+
+    token.airdrop(&admin, &recipients);
+
+    for (recipient, amount) in expected_balances.iter() {
+        assert_eq!(token.balance(&recipient), amount);
+    }
+    assert_eq!(token.total_supply(), 1_000_000_000 + expected_total);
+
+    // One Minted event per recipient.
+    let minted_events = env
+        .events()
+        .all()
+        .iter()
+        .filter(|e| e.1 == soroban_sdk::Symbol::new(&env, "Minted"))
+        .count();
+    assert_eq!(minted_events, 5);
+}
+
+#[test]
+fn test_airdrop_over_supply_rejected() {
+    let env = Env::default();
+    let (token, admin, _) = setup(&env);
+
+    let recipient_a = Address::generate(&env);
+    let recipient_b = Address::generate(&env);
+    let mut recipients = soroban_sdk::Vec::new(&env);
+    recipients.push_back((recipient_a.clone(), 600_000_000i128));
+    recipients.push_back((recipient_b.clone(), 600_000_000i128));
+
+    let result = token.try_airdrop(&admin, &recipients);
+    assert_eq!(result, Err(Ok(ContractError::SupplyCapExceeded)));
+
+    // Atomic: no balances or supply changed.
+    assert_eq!(token.balance(&recipient_a), 0);
+    assert_eq!(token.balance(&recipient_b), 0);
+    assert_eq!(token.total_supply(), 1_000_000_000);
+}
+
+#[test]
+fn test_airdrop_exceeds_max_batch_size_rejected() {
+    let env = Env::default();
+    let (token, admin, _) = setup(&env);
+
+    let mut recipients = soroban_sdk::Vec::new(&env);
+    for _ in 0..(crate::MAX_AIRDROP_BATCH_SIZE + 1) {
+        recipients.push_back((Address::generate(&env), 1i128));
+    }
+
+    let result = token.try_airdrop(&admin, &recipients);
+    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(token.total_supply(), 1_000_000_000);
+}
+
+#[test]
+fn test_airdrop_empty_batch_rejected() {
+    let env = Env::default();
+    let (token, admin, _) = setup(&env);
+
+    let recipients: soroban_sdk::Vec<(Address, i128)> = soroban_sdk::Vec::new(&env);
+    let result = token.try_airdrop(&admin, &recipients);
+    assert_eq!(result, Err(Ok(ContractError::InvalidAmount)));
+    assert_eq!(token.total_supply(), 1_000_000_000);
+}
+
+#[test]
+fn test_airdrop_non_admin_fails() {
+    let env = Env::default();
+    let (token, _, user) = setup(&env);
+
+    let mut recipients = soroban_sdk::Vec::new(&env);
+    recipients.push_back((Address::generate(&env), 1_000i128));
+
+    let result = token.try_airdrop(&user, &recipients);
+    assert_eq!(result, Err(Ok(ContractError::NotAdmin)));
+    assert_eq!(token.total_supply(), 1_000_000_000);
+}
+
 #[test]
 fn test_burn_reduces_total_supply() {
     let env = Env::default();
