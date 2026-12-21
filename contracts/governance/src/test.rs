@@ -2385,6 +2385,60 @@ fn test_multi_choice_create_requires_at_least_two_choices() {
     assert_eq!(err, ContractError::InvalidChoice);
 }
 
+/// Issue #574: an equal-vote tie between multi-choice options is broken
+/// deterministically — the lowest tied index wins — and a `TieBreaking`
+/// event is emitted when the rule is applied.
+#[test]
+fn test_multi_choice_tie_breaks_to_lowest_index_and_emits_event() {
+    let env = Env::default();
+    let (gov, token, admin, voter, voter2) = setup(&env);
+    // Equalise balances BEFORE the proposal snapshot is taken so both
+    // voters carry the same weight (10M each).
+    token.mint(&admin, &voter2, &5_000_000i128);
+
+    let mut choices = soroban_sdk::Vec::new(&env);
+    choices.push_back(String::from_str(&env, "Option A"));
+    choices.push_back(String::from_str(&env, "Option B"));
+    choices.push_back(String::from_str(&env, "Option C"));
+
+    let id = gov.create_multi_choice_proposal(
+        &voter,
+        &String::from_str(&env, "Tie Test"),
+        &String::from_str(&env, "Equal votes for two options"),
+        &5_000_000i128,
+        &604_800u64,
+        &choices,
+    );
+
+    // Both voters have 10M weight: Choice(1) and Choice(2) tie at the top.
+    gov.cast_vote(&voter, &id, &Vote::Choice(1));
+    gov.cast_vote(&voter2, &id, &Vote::Choice(2));
+
+    let proposal = gov.get_proposal(&id);
+    env.ledger().with_mut(|l| l.timestamp = proposal.end_time + 1);
+    gov.finalise(&id);
+
+    let finalized = gov.get_proposal(&id);
+    assert_eq!(finalized.state, ProposalState::Passed);
+    assert_eq!(gov.get_choice_votes(&id, &0u32), 0i128);
+    assert_eq!(gov.get_choice_votes(&id, &1u32), 10_000_000i128);
+    assert_eq!(gov.get_choice_votes(&id, &2u32), 10_000_000i128);
+    // Lowest tied index (1) wins deterministically.
+    assert_eq!(finalized.winning_choice, Some(1u32));
+
+    // A TieBreaking event must have been emitted for this proposal.
+    let tie_symbol = Symbol::new(&env, "TieBreaking");
+    let events = env.events().all();
+    let tie_event = events.iter().find(|(_, topics, _)| {
+        topics
+            .get(0)
+            .map(|t| t == Symbol::new(&env, "TieBreaking").into_val(&env))
+            .unwrap_or(false)
+    });
+    assert!(tie_event.is_some(), "expected a TieBreaking event to be emitted");
+    let _ = tie_symbol;
+}
+
 // ---------------------------------------------------------------------------
 // Admin config setters (#305)
 // ---------------------------------------------------------------------------

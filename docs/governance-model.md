@@ -78,6 +78,42 @@ There is no automatic finalization — an explicit call is required. This is int
 
 ---
 
+## Multi-Choice Tie-Breaking
+
+Binary (Yes/No) proposals **reject on a tie**: `votes_yes == votes_no` is treated as a rejection.
+
+Multi-choice proposals resolve ties deterministically instead:
+
+- Each choice is identified by its zero-based **index** in the proposal's choice list.
+- When two or more choices share the **highest** vote total, the choice with the **lowest index** wins.
+- The rule is applied only when a tie actually occurs at the top; a unique top choice wins without any tie-breaking.
+- When the rule is applied, the contract emits a `TieBreaking` event so the outcome is auditable on-chain.
+
+```
+// Multi-choice outcome
+top_votes = max(votes[i] for i in choices)
+winners   = [i for i in choices if votes[i] == top_votes]
+
+if len(winners) > 1:
+    emit TieBreaking(proposal_id, winners, chosen = min(winners))
+    outcome = min(winners)      // lowest index wins
+else:
+    outcome = winners[0]
+```
+
+### Example
+
+```
+Choices:  [0: "Option A", 1: "Option B", 2: "Option C"]
+Votes:    [0: 1_200,      1: 1_200,      2: 400]
+
+Top total is 1_200, shared by indices 0 and 1.
+Lowest index wins → "Option A" is selected.
+TieBreaking event emitted with the tied indices and the chosen index.
+```
+
+---
+
 ## Guide for Proposal Creators
 
 ### Prerequisites

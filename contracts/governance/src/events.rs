@@ -299,4 +299,24 @@ impl GovernanceEvents {
             (admin.clone(), old_value, new_value),
         );
     }
+
+    /// Emitted by `finalise()` when a multi-choice proposal has two or more
+    /// choices tied for the highest vote count and the configured
+    /// tie-breaking rule is applied.
+    ///
+    /// Fields: `(proposal_id, winning_choice, tied_indices)` where
+    /// `winning_choice` is the choice index selected by the tie-breaking rule
+    /// and `tied_indices` lists every choice index that shared the top vote
+    /// count (in ascending index order).
+    pub fn tie_breaking(
+        env: &Env,
+        proposal_id: u64,
+        winning_choice: u32,
+        tied_indices: &soroban_sdk::Vec<u32>,
+    ) {
+        env.events().publish(
+            (symbol_short!("gov"), symbol_short!("tie")),
+            (proposal_id, winning_choice, tied_indices.clone()),
+        );
+    }
 }
