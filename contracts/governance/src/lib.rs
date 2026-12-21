@@ -118,6 +118,10 @@ impl GovernanceContract {
     /// Maximum number of choices allowed in a multi-choice proposal.
     pub const MAX_CHOICES: u32 = 10;
 
+    /// Maximum total voting duration (in seconds) of a proposal, including
+    /// any extensions applied via `extend_proposal`.
+    pub const MAX_PROPOSAL_DURATION_SECS: u64 = 2_592_000;
+
     /// Maximum length (in bytes) of a single choice string.
     pub const MAX_CHOICE_LEN: u32 = 64;
 
@@ -226,7 +230,7 @@ impl GovernanceContract {
         if quorum <= 0 {
             return Err(ContractError::InvalidQuorum);
         }
-        if duration < 60 || duration > 2_592_000 {
+        if duration < 60 || duration > Self::MAX_PROPOSAL_DURATION_SECS {
             return Err(ContractError::InvalidDurationRange);
         }
 
@@ -391,6 +395,74 @@ impl GovernanceContract {
         }
         proposals
     }
+
+    /// Return the IDs of all proposals currently in `Active` state.
+    ///
+    /// The result is bounded by `MAX_ACTIVE_PROPOSALS` to prevent excessive
+    /// return size; iteration stops as soon as that many IDs are collected.
+    pub fn get_active_proposals(env: Env) -> Vec<u64> {
+        let count = GovernanceStorage::proposal_count(&env);
+        let mut active = Vec::new(&env);
+
+        let mut id: u64 = 0;
+        while id < count && active.len() < Self::MAX_ACTIVE_PROPOSALS {
+            if let Some(proposal) = GovernanceStorage::proposal(&env, id) {
+                if proposal.state == ProposalState::Active {
+                    active.push_back(id);
+                }
+            }
+            id += 1;
+        }
+        active
+    }
+
+    /// Extend the voting period of an active proposal. Admin only.
+    ///
+    /// Adds `additional_seconds` to the proposal's `end_time`. Only callable
+    /// while the proposal is `Active`, and the resulting total duration must
+    /// not exceed the configured `max_duration` (2_592_000 seconds).
+    pub fn extend_proposal(
+        env: Env,
+        admin: Address,
+        proposal_id: u64,
+        additional_seconds: u64,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_admin(&env, &admin)?;
+
+        let mut proposal = GovernanceStorage::proposal(&env, proposal_id)
+            .ok_or(ContractError::ProposalNotFound)?;
+
+        if proposal.state != ProposalState::Active {
+            return Err(ContractError::ProposalNotActive);
+        }
+
+        let old_end_time = proposal.end_time;
+        let new_end_time = old_end_time
+            .checked_add(additional_seconds)
+            .ok_or(ContractError::InvalidDurationRange)?;
+
+        let new_duration = new_end_time
+            .checked_sub(proposal.start_time)
+            .ok_or(ContractError::InvalidDurationRange)?;
+        if new_duration > Self::MAX_PROPOSAL_DURATION_SECS {
+            return Err(ContractError::InvalidDurationRange);
+        }
+
+        proposal.end_time = new_end_time;
+        GovernanceStorage::set_proposal(&env, proposal_id, &proposal);
+        GovernanceStorage::bump_proposal_ttl(&env, proposal_id, new_end_time);
+
+        GovernanceEvents::proposal_extended(
+            &env,
+            proposal_id,
+            &admin,
+            old_end_time,
+            new_end_time,
+        );
+        Ok(())
+    }
+=======
 
     /// Amend the title and description of an active proposal before any votes are cast.
     /// Only callable by the original proposer.

@@ -88,6 +88,14 @@ Open a GitHub Discussion or Issue tagged `enhancement`. Describe the use case an
 - Add new event emission methods in `contracts/<contract>/src/events.rs`.
 - Emit events for every meaningful state transition or admin action.
 - Use consistent event symbols and payload ordering.
+- **Any PR that adds or changes an on-chain event must update
+  [`docs/events.md`](docs/events.md)** with:
+  - the event name,
+  - the trigger condition (when the event is emitted),
+  - all fields with their types, and
+  - an XDR/JSON encoding example for the event.
+- Off-chain indexers rely on `docs/events.md` as the event schema reference; a
+  PR that changes an event without updating the document is incomplete.
 
 ### Updating storage
 - Update `InstanceKey`, `PersistentKey`, or `TempKey` enums in `contracts/<contract>/src/storage.rs`.
@@ -103,6 +111,7 @@ Open a GitHub Discussion or Issue tagged `enhancement`. Describe the use case an
 - [ ] Every new `ContractError` variant has a test in `error_coverage_tests.rs` asserting its exact numeric code (100% error-variant coverage)
 - [ ] Property tests are added or updated for contract invariants
 - [ ] Events are emitted for relevant state changes
+- [ ] Any added or changed on-chain event is documented in `docs/events.md` with its name, trigger condition, typed fields, and XDR/JSON encoding example
 - [ ] Storage schema changes are tracked in storage helpers
 - [ ] Documentation and README are updated if needed
 - [ ] `make fmt`, `make lint`, and `make test` pass
