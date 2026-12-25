@@ -233,6 +233,37 @@ pub struct GovernanceConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Tie-breaking
+// ---------------------------------------------------------------------------
+
+/// Deterministic rule applied when two or more choices in a multi-choice
+/// proposal share the highest vote total.
+///
+/// Binary (Yes/No) proposals are unaffected: they always reject on a tie.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TieBreakingMode {
+    /// The tied choice with the lowest index in `Proposal.choices` wins.
+    LowestIndex,
+    /// The proposal is rejected when the top choices are tied.
+    Reject,
+}
+
+/// Payload emitted with the `TieBreaking` event when the rule is applied.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TieBreakingEvent {
+    pub proposal_id: u64,
+    pub mode: TieBreakingMode,
+    /// Index of the choice that won, or `None` when the proposal was rejected.
+    pub winning_choice: Option<u32>,
+    /// Highest vote total shared by the tied choices.
+    pub tied_votes: i128,
+    /// Number of choices that shared the highest vote total.
+    pub tied_count: u32,
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 

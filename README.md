@@ -4,6 +4,8 @@
 [![CodeQL](https://github.com/mercyJJ/cosmosvote/actions/workflows/codeql.yml/badge.svg)](https://github.com/mercyJJ/cosmosvote/actions/workflows/codeql.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
+[![Testnet: Deployed](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](./docs/runbook.md)
+[![Mainnet: TBD](https://img.shields.io/badge/mainnet-TBD-yellow.svg)](./docs/runbook.md)
 
 Soroban smart contracts for **CosmosVote** — decentralized on-chain governance and voting on the Stellar blockchain.
 
@@ -23,6 +25,7 @@ CosmosVote enables DAOs, protocols, and communities to create proposals, cast to
 ## Table of Contents
 
 - [Demo](#demo)
+- [Project Status](#project-status)
 - [Project Overview](#project-overview)
 - [Architecture.](#architecture)
 - [Features](#features)
@@ -41,6 +44,34 @@ CosmosVote enables DAOs, protocols, and communities to create proposals, cast to
 - [Security](#security)
 - [Contributing](#contributing)
 - [Resources](#resources)
+
+---
+
+## Project Status
+
+**Last updated: 2025-01-15**
+
+| Milestone | Status |
+|-----------|--------|
+| Security audit | ✅ Complete — see [AUDIT.md](./AUDIT.md) |
+| Testnet deployment | ✅ Deployed |
+| Mainnet deployment | ⏳ TBD — not yet scheduled |
+
+> ⚠️ **Production readiness:** The contracts have completed a security audit and are
+> deployed to testnet. **Mainnet deployment is still pending (TBD)** — do not use
+> these contracts to custody real funds until the mainnet deployment is announced.
+
+### Known Limitations
+
+- **Mainnet not yet deployed** — see [docs/runbook.md](./docs/runbook.md) for the deployment process.
+- **No dedicated notification service yet** — on-chain event notifications currently require manual webhook setup (see [Quick Start](#4-notification-service)).
+- **Vote delegation is one level deep** — no transitive delegation; see [docs/delegation.md](./docs/delegation.md).
+- **Voter count cap** — `MAX_VOTER_COUNT = 10 000` per proposal.
+- **Treasury action limit** — at most 10 treasury actions per proposal.
+- **Admin vote restriction semantics** — see the `restrict_admin_vote` note below and issue #14.
+
+For the full list of open issues and tracking items, see [ISSUES.md](./ISSUES.md) and
+[docs/security/known-issues.md](./docs/security/known-issues.md).
 
 ---
 

@@ -880,14 +880,33 @@ impl GovernanceContract {
             let total_participation = proposal.votes_yes;
             if total_participation >= proposal.quorum {
                 // Find choice with maximum votes (first-past-the-post).
+                // Deterministic tie-breaking (issue #574): when two or more
+                // choices share the highest vote total, the lowest choice
+                // index wins. A `TieBreaking` event is emitted whenever the
+                // rule is applied so the outcome is auditable on-chain.
                 let mut best_index: u32 = 0;
                 let mut best_weight: i128 = GovernanceStorage::choice_votes(&env, proposal_id, 0);
+                let mut tied: Vec<u32> = Vec::new(&env);
+                tied.push_back(0);
                 for i in 1..proposal.choices.len() {
                     let w = GovernanceStorage::choice_votes(&env, proposal_id, i);
                     if w > best_weight {
                         best_weight = w;
                         best_index = i;
+                        tied = Vec::new(&env);
+                        tied.push_back(i);
+                    } else if w == best_weight {
+                        tied.push_back(i);
                     }
+                }
+                if tied.len() > 1 {
+                    GovernanceEvents::tie_breaking(
+                        &env,
+                        proposal_id,
+                        best_index,
+                        best_weight,
+                        &tied,
+                    );
                 }
                 proposal.winning_choice = Some(best_index);
                 proposal.state = ProposalState::Passed;
@@ -1408,6 +1427,122 @@ impl GovernanceContract {
             return Err(ContractError::InvalidRecipient);
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests for multi-choice tie-breaking (issue #574)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tie_breaking_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::String;
+
+    fn setup(env: &Env) -> (Address, Address) {
+        let admin = Address::generate(env);
+        let token = Address::generate(env);
+        GovernanceContract::initialize(
+            env.clone(),
+            admin.clone(),
+            token,
+            0,
+            0,
+            0,
+            false,
+            None,
+            0,
+            0,
+        )
+        .unwrap();
+        (admin, token)
+    }
+
+    fn make_choices(env: &Env) -> Vec<String> {
+        Vec::from_array(
+            env,
+            [
+                String::from_str(env, "Alpha"),
+                String::from_str(env, "Beta"),
+                String::from_str(env, "Gamma"),
+            ],
+        )
+    }
+
+    #[test]
+    fn equal_vote_multi_choice_lowest_index_wins() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (_admin, _token) = setup(&env);
+
+        let proposer = Address::generate(&env);
+        let id = GovernanceContract::create_proposal(
+            env.clone(),
+            proposer,
+            String::from_str(&env, "Tie test"),
+            String::from_str(&env, "Equal top votes"),
+            1,
+            60,
+            None,
+            None,
+            make_choices(&env),
+        )
+        .unwrap();
+
+        // Simulate equal top vote totals for choices 1 and 2 (choice 0 has none).
+        GovernanceStorage::set_choice_votes(&env, id, 1, 100);
+        GovernanceStorage::set_choice_votes(&env, id, 2, 100);
+
+        let mut proposal = GovernanceStorage::proposal(&env, id).unwrap();
+        proposal.votes_yes = 200;
+        GovernanceStorage::set_proposal(&env, id, &proposal);
+
+        env.ledger().set_timestamp(env.ledger().timestamp() + 61);
+
+        GovernanceContract::finalise(env.clone(), id).unwrap();
+
+        let finalized = GovernanceStorage::proposal(&env, id).unwrap();
+        assert_eq!(finalized.state, ProposalState::Passed);
+        // Lowest tied index (1) wins deterministically.
+        assert_eq!(finalized.winning_choice, Some(1));
+    }
+
+    #[test]
+    fn equal_vote_multi_choice_all_tied_lowest_index_wins() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (_admin, _token) = setup(&env);
+
+        let proposer = Address::generate(&env);
+        let id = GovernanceContract::create_proposal(
+            env.clone(),
+            proposer,
+            String::from_str(&env, "Full tie"),
+            String::from_str(&env, "All choices tied"),
+            1,
+            60,
+            None,
+            None,
+            make_choices(&env),
+        )
+        .unwrap();
+
+        GovernanceStorage::set_choice_votes(&env, id, 0, 50);
+        GovernanceStorage::set_choice_votes(&env, id, 1, 50);
+        GovernanceStorage::set_choice_votes(&env, id, 2, 50);
+
+        let mut proposal = GovernanceStorage::proposal(&env, id).unwrap();
+        proposal.votes_yes = 150;
+        GovernanceStorage::set_proposal(&env, id, &proposal);
+
+        env.ledger().set_timestamp(env.ledger().timestamp() + 61);
+
+        GovernanceContract::finalise(env.clone(), id).unwrap();
+
+        let finalized = GovernanceStorage::proposal(&env, id).unwrap();
+        assert_eq!(finalized.state, ProposalState::Passed);
+        assert_eq!(finalized.winning_choice, Some(0));
     }
 }
 
