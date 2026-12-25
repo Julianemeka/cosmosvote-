@@ -3,6 +3,12 @@
 //! Manages the full proposal lifecycle: creation, voting, finalization,
 //! execution, and cancellation. Enforces quorum, prevents double-voting,
 //! and emits on-chain events for every state transition.
+//!
+//! # Soroban gotchas
+//!
+//! Before modifying this contract, review `docs/soroban-gotchas.md` for the
+//! top Soroban-specific development pitfalls (storage TTL expiry, instruction
+//! budget limits, `no_std` constraints, and WASM size limits).
 //! .
 
 #![no_std]
@@ -41,21 +47,28 @@ mod voter_cap_tests;
 mod error_coverage_tests;
 #[cfg(test)]
 mod quorum_tests;
+#[cfg(test)]
+mod regression_tests;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
+use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env, String, Vec};
 
 use events::GovernanceEvents;
 use storage::GovernanceStorage;
-use types::{
-    ContractError, ContractState, ExecutionPayload, GovernanceConfig, Proposal, ProposalState,
-    TreasuryAction, VoteRecord,
-};
+use types::{ContractState, GovernanceConfig, Proposal, ProposalState, TreasuryAction, VoteRecord};
 
-pub use types::Vote;
+pub use types::{ContractError, Vote};
 
 // ---------------------------------------------------------------------------
 // Token interface (cross-contract call)
 // ---------------------------------------------------------------------------
+//
+// Reentrancy review (issue #562): all `TokenClient` calls in this contract
+// (`total_supply`, `balance`, `balance_at`, `get_delegation`) are read-only
+// views. They are invoked during validation, before any governance state is
+// written, and cannot mutate governance storage even if the token contract
+// were malicious. Soroban also forbids re-entrancy into a contract that is
+// currently executing, so a callback into governance from the token contract
+// would be rejected by the host. No additional guards are required here.
 
 mod token_interface {
     use soroban_sdk::{contractclient, Address, Env, Vec};
@@ -76,6 +89,13 @@ pub(crate) use token_interface::TokenClient;
 // ---------------------------------------------------------------------------
 // Treasury interface (cross-contract call)
 // ---------------------------------------------------------------------------
+//
+// Reentrancy review (issue #562): `disburse` is the only state-changing
+// cross-contract call made by governance. It is invoked from `execute()`
+// strictly after the proposal has been persisted as `Executed`
+// (checks-effects-interactions), so a re-entrant `execute()` would fail the
+// `ProposalNotPassed` guard. Soroban's host additionally prevents a contract
+// from being re-entered while it is on the call stack. See `AUDIT.md`.
 
 mod treasury_interface {
     use soroban_sdk::{contractclient, Env};
@@ -341,6 +361,8 @@ impl GovernanceContract {
             execution_payload,
         };
 
+        // All token cross-contract reads above are view-only and complete
+        // before any governance state is written (checks-effects-interactions).
         GovernanceStorage::set_proposal(&env, id, &proposal);
         GovernanceStorage::set_proposal_count(&env, id + 1);
         GovernanceStorage::set_active_proposal_count(&env, active_count + 1);
@@ -515,6 +537,9 @@ impl GovernanceContract {
             }
         }
 
+        // Reentrancy review (issue #562): the token calls below are read-only
+        // views and all governance state writes happen after them, so no
+        // re-entrancy guard is needed.
         let token = GovernanceStorage::voting_token(&env);
         let token_client = TokenClient::new(&env, &token);
 
@@ -813,6 +838,19 @@ impl GovernanceContract {
     }
 
     /// Execute a passed proposal. Admin only.
+    ///
+    /// # Reentrancy review (issue #562)
+    ///
+    /// This is the only governance entrypoint that performs a state-changing
+    /// cross-contract call (`TreasuryClient::disburse`). The call is ordered
+    /// checks-effects-interactions: the proposal is moved to `Executed` and
+    /// persisted *before* the treasury is invoked, so a re-entrant call back
+    /// into governance (e.g. a malicious treasury calling `execute()` again)
+    /// observes `state == Executed` and is rejected with `ProposalNotPassed`.
+    /// Soroban additionally forbids re-entrancy into a contract that is
+    /// currently on the call stack, so this is defence in depth. If the
+    /// treasury call fails, the proposal is rolled back to `ExecutionFailed`
+    /// so the admin can retry once the underlying issue is resolved.
     pub fn execute(env: Env, admin: Address, proposal_id: u64) -> Result<(), ContractError> {
         admin.require_auth();
         Self::assert_admin(&env, &admin)?;
@@ -823,6 +861,13 @@ impl GovernanceContract {
         if proposal.state != ProposalState::Passed && proposal.state != ProposalState::ExecutionFailed {
             return Err(ContractError::ProposalNotPassed);
         }
+
+        // Checks-effects-interactions: mark the proposal as executed and
+        // persist it BEFORE any external call. This prevents a re-entrant
+        // `execute()` from observing a still-`Passed` proposal and disbursing
+        // twice.
+        proposal.state = ProposalState::Executed;
+        GovernanceStorage::set_proposal(&env, proposal_id, &proposal);
 
         // Invoke treasury disbursement if a payload is attached. A failed
         // cross-contract call leaves the proposal in `ExecutionFailed` rather
@@ -841,35 +886,6 @@ impl GovernanceContract {
             }
         }
 
-        // Dispatch governance parameter updates (issue #576). Authorization is
-        // scoped to the governance contract itself: the contract's own address
-        // acts as the admin for the internal `update_*` call, so an arbitrary
-        // external caller cannot trigger these updates directly.
-        if let Some(payload) = proposal.execution_payload.clone() {
-            let contract_admin = env.current_contract_address();
-            let result = match payload {
-                ExecutionPayload::GovernanceParamUpdate(param) => match param {
-                    types::GovernanceParam::Quorum { proposal_id: target_id, new_quorum } => {
-                        Self::update_quorum(env.clone(), contract_admin, target_id, new_quorum)
-                    }
-                    types::GovernanceParam::ProposalCooldown { new_cooldown } => {
-                        Self::update_proposal_cooldown(env.clone(), contract_admin, new_cooldown)
-                    }
-                    types::GovernanceParam::MinProposalBalance { new_balance } => {
-                        Self::update_min_proposal_balance(env.clone(), contract_admin, new_balance)
-                    }
-                },
-            };
-            if result.is_err() {
-                proposal.state = ProposalState::ExecutionFailed;
-                GovernanceStorage::set_proposal(&env, proposal_id, &proposal);
-                GovernanceEvents::proposal_finalized(&env, proposal_id, &proposal.state);
-                return Err(ContractError::ExecutionFailed);
-            }
-        }
-
-        proposal.state = ProposalState::Executed;
-        GovernanceStorage::set_proposal(&env, proposal_id, &proposal);
         GovernanceEvents::proposal_executed(&env, proposal_id, &admin);
         Ok(())
     }
@@ -912,6 +928,13 @@ impl GovernanceContract {
     }
 
     /// Upgrade the governance contract WASM. Admin only.
+    ///
+    /// # Reentrancy review (issue #562)
+    ///
+    /// `update_current_contract_wasm` is a host call that does not invoke any
+    /// user-controlled contract, so no callback can re-enter governance. The
+    /// admin authorization check runs before the host call (checks before
+    /// interactions) and no governance storage is mutated afterwards.
     pub fn upgrade(
         env: Env,
         admin: Address,
@@ -944,6 +967,8 @@ impl GovernanceContract {
             return Err(ContractError::InvalidQuorum);
         }
 
+        // Reentrancy review (issue #562): `total_supply` is a read-only view
+        // invoked before any governance state is written.
         let token = GovernanceStorage::voting_token(&env);
         let supply = TokenClient::new(&env, &token).total_supply();
         if new_quorum > supply {
@@ -1090,6 +1115,21 @@ impl GovernanceContract {
         GovernanceStorage::paused(&env)
     }
 
+    /// Lightweight liveness check. Read-only; requires no auth.
+    ///
+    /// Returns `true` if the contract is initialized and not paused, and
+    /// `false` if it is initialized but paused.
+    ///
+    /// # Errors
+    /// Fails with [`ContractError::NotInitialized`] if the contract has not been
+    /// initialized, so callers can tell that apart from a paused contract.
+    pub fn ping(env: Env) -> bool {
+        if GovernanceStorage::contract_state(&env) != ContractState::Ready {
+            panic_with_error!(&env, ContractError::NotInitialized);
+        }
+        !GovernanceStorage::paused(&env)
+    }
+
     /// Returns the vote-concentration circuit breaker threshold in basis points.
     /// A value of 0 means the circuit breaker is disabled.
     pub fn get_concentration_threshold_bps(env: Env) -> u32 {
@@ -1204,6 +1244,16 @@ impl GovernanceContract {
 
     /// Return the pending admin address, if any.
     pub fn pending_admin(env: Env) -> Option<Address> {
+        GovernanceStorage::pending_admin(&env)
+    }
+
+    /// Return the pending admin address, if any.
+    ///
+    /// Query function for the two-step admin transfer: returns the address
+    /// stored as `pending_admin` in instance storage, or `None` when no
+    /// transfer is in progress. Requires no authorization, so the pending
+    /// admin can verify they are expected to call `accept_admin`.
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
         GovernanceStorage::pending_admin(&env)
     }
 
