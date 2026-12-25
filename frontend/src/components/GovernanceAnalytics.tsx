@@ -410,6 +410,29 @@ function ParticipationLeaderboard({
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
+/**
+ * GovernanceAnalytics renders governance health metrics computed entirely from
+ * on-chain proposal data (no off-chain indexer required for the MVP).
+ *
+ * Displayed metrics:
+ * - **Total proposals**: `proposals.length` (all states).
+ * - **Pass rate**: `round(passCount / finalised.length * 100)`, where
+ *   `passCount` counts `Passed` and `Executed` proposals and `finalised`
+ *   counts `Passed`, `Rejected` and `Executed` proposals. `0` when there are
+ *   no finalised proposals.
+ * - **Avg quorum participation**: mean of per-proposal turnout
+ *   (`min(100, round(votesYes + votesNo + votesAbstain) / quorum * 100)`)
+ *   across proposals with `quorum > 0n`; `0` when none qualify.
+ * - **Your votes**: number of entries in `votedMap` and the sum of their
+ *   `weight` values, formatted with `formatTokenAmount`.
+ * - **Turnout bar chart**: per-proposal turnout for the last 10 proposals.
+ * - **Pass / Reject ratio bar**: pass vs. reject split of finalised proposals.
+ *
+ * Edge cases (0 quorum, all-abstain proposals, empty lists, rounding) and the
+ * authoritative formula definitions are documented in
+ * [`docs/analytics-policy.md`](../../../docs/analytics-policy.md). Any change
+ * to a formula in this component must update that document in the same PR.
+ */
 export function GovernanceAnalytics({ proposals, decimals, votedMap, onRefresh }: Props) {
   const [lastRefreshed, setLastRefreshed] = useState<Date>(() => new Date());
   const [retryCount, setRetryCount] = useState(0);
