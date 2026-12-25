@@ -33,6 +33,15 @@ impl TokenEvents {
         );
     }
 
+    /// Batch-level summary event emitted once per `airdrop` call, in addition to
+    /// the individual `minted` events emitted for each recipient.
+    pub fn airdropped(env: &Env, admin: &Address, recipients: u32, total: i128) {
+        env.events().publish(
+            (symbol_short!("token"), symbol_short!("airdrop")),
+            (admin.clone(), recipients, total),
+        );
+    }
+
     pub fn burned(env: &Env, admin: &Address, from: &Address, amount: i128) {
         env.events().publish(
             (symbol_short!("token"), symbol_short!("burn")),

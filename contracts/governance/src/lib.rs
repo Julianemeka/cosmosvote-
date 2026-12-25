@@ -230,6 +230,7 @@ impl GovernanceContract {
         link: Option<String>,
         treasury_action: Option<TreasuryAction>,
         choices: Vec<String>,
+        execution_payload: Option<ExecutionPayload>,
     ) -> Result<u64, ContractError> {
         proposer.require_auth();
         Self::assert_ready(&env)?;
@@ -327,6 +328,11 @@ impl GovernanceContract {
             Self::assert_valid_recipient(&env, &action.recipient)?;
         }
 
+        // Validate governance parameter update payload (issue #576)
+        if let Some(ref payload) = execution_payload {
+            Self::validate_execution_payload(&env, payload)?;
+        }
+
         let now = env.ledger().timestamp();
         let snapshot_ledger = env.ledger().sequence();
         let id = GovernanceStorage::proposal_count(&env);
@@ -352,6 +358,7 @@ impl GovernanceContract {
             choices,
             winning_choice: None,
             cancellation_reason: None,
+            execution_payload,
         };
 
         // All token cross-contract reads above are view-only and complete
@@ -1276,6 +1283,45 @@ impl GovernanceContract {
         Ok(())
     }
 
+    /// Validate a governance parameter update payload at proposal creation time
+    /// so that invalid values are rejected before voting begins (issue #576).
+    fn validate_execution_payload(
+        env: &Env,
+        payload: &ExecutionPayload,
+    ) -> Result<(), ContractError> {
+        match payload {
+            ExecutionPayload::GovernanceParamUpdate(param) => match param {
+                types::GovernanceParam::Quorum { new_quorum, .. } => {
+                    if *new_quorum <= 0 {
+                        return Err(ContractError::InvalidQuorum);
+                    }
+                    let token = GovernanceStorage::voting_token(env);
+                    let supply = TokenClient::new(env, &token).total_supply();
+                    if *new_quorum > supply {
+                        return Err(ContractError::QuorumExceedsSupply);
+                    }
+                    let min_quorum_bps = GovernanceStorage::min_quorum_bps(env);
+                    if min_quorum_bps > 0 {
+                        let floor = supply
+                            .checked_mul(min_quorum_bps as i128)
+                            .and_then(|v| v.checked_div(10_000))
+                            .ok_or(ContractError::ArithmeticOverflow)?;
+                        if *new_quorum < floor {
+                            return Err(ContractError::QuorumBelowFloor);
+                        }
+                    }
+                }
+                types::GovernanceParam::ProposalCooldown { .. } => {}
+                types::GovernanceParam::MinProposalBalance { new_balance } => {
+                    if *new_balance < 0 {
+                        return Err(ContractError::InsufficientBalance);
+                    }
+                }
+            },
+        }
+        Ok(())
+    }
+
     /// Reject the all-zeros Stellar account (zero-address equivalent).
     /// GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF is the strkey
     /// encoding of a 32-byte zeroed public key — no valid keypair can sign for it.
@@ -1358,6 +1404,186 @@ mod update_min_proposal_balance_tests {
         let result = GovernanceContract::update_min_proposal_balance(env.clone(), admin, -1);
         assert_eq!(result, Err(ContractError::InsufficientBalance));
         assert_eq!(GovernanceStorage::min_proposal_balance(&env), 100);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests for GovernanceParamUpdate proposals (issue #576)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod governance_param_update_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::token::{StellarAssetClient, TokenClient as SacTokenClient};
+
+    fn setup(env: &Env) -> (Address, Address, Address) {
+        env.mock_all_auths();
+        let admin = Address::generate(env);
+        let voter = Address::generate(env);
+        let token_id = env.register_stellar_asset_contract_v2(admin.clone()).address();
+        let sac = StellarAssetClient::new(env, &token_id);
+        sac.mint(&voter, &1_000_000);
+
+        GovernanceContract::initialize(
+            env.clone(),
+            admin.clone(),
+            token_id,
+            0,
+            0,
+            0,
+            false,
+            None,
+            0,
+            0,
+        )
+        .unwrap();
+        (admin, voter, token_id)
+    }
+
+    #[test]
+    fn propose_vote_execute_updates_cooldown() {
+        let env = Env::default();
+        let (admin, voter, _token) = setup(&env);
+        env.ledger().set_timestamp(1_000);
+
+        let payload = ExecutionPayload::GovernanceParamUpdate(
+            types::GovernanceParam::ProposalCooldown { new_cooldown: 3_600 },
+        );
+
+        let id = GovernanceContract::create_proposal(
+            env.clone(),
+            voter.clone(),
+            String::from_str(&env, "Update cooldown"),
+            String::from_str(&env, "Set cooldown to 3600s"),
+            100,
+            600,
+            None,
+            None,
+            Vec::new(&env),
+            Some(payload),
+        )
+        .unwrap();
+
+        GovernanceContract::cast_vote(env.clone(), voter.clone(), id, Vote::Yes).unwrap();
+
+        env.ledger().set_timestamp(1_000 + 601);
+        GovernanceContract::finalise(env.clone(), id).unwrap();
+
+        GovernanceContract::execute(env.clone(), admin, id).unwrap();
+
+        assert_eq!(GovernanceStorage::proposal_cooldown(&env), 3_600);
+        let proposal = GovernanceContract::get_proposal(env.clone(), id).unwrap();
+        assert_eq!(proposal.state, ProposalState::Executed);
+    }
+
+    #[test]
+    fn propose_vote_execute_updates_min_balance() {
+        let env = Env::default();
+        let (admin, voter, _token) = setup(&env);
+        env.ledger().set_timestamp(1_000);
+
+        let payload = ExecutionPayload::GovernanceParamUpdate(
+            types::GovernanceParam::MinProposalBalance { new_balance: 250 },
+        );
+
+        let id = GovernanceContract::create_proposal(
+            env.clone(),
+            voter.clone(),
+            String::from_str(&env, "Update min balance"),
+            String::from_str(&env, "Set min balance to 250"),
+            100,
+            600,
+            None,
+            None,
+            Vec::new(&env),
+            Some(payload),
+        )
+        .unwrap();
+
+        GovernanceContract::cast_vote(env.clone(), voter.clone(), id, Vote::Yes).unwrap();
+
+        env.ledger().set_timestamp(1_000 + 601);
+        GovernanceContract::finalise(env.clone(), id).unwrap();
+
+        GovernanceContract::execute(env.clone(), admin, id).unwrap();
+
+        assert_eq!(GovernanceStorage::min_proposal_balance(&env), 250);
+    }
+
+    #[test]
+    fn propose_vote_execute_updates_quorum() {
+        let env = Env::default();
+        let (admin, voter, _token) = setup(&env);
+        env.ledger().set_timestamp(1_000);
+
+        // Target proposal whose quorum will be updated.
+        let target_id = GovernanceContract::create_proposal(
+            env.clone(),
+            voter.clone(),
+            String::from_str(&env, "Target"),
+            String::from_str(&env, "Target proposal"),
+            100,
+            600,
+            None,
+            None,
+            Vec::new(&env),
+            None,
+        )
+        .unwrap();
+
+        let payload = ExecutionPayload::GovernanceParamUpdate(
+            types::GovernanceParam::Quorum { proposal_id: target_id, new_quorum: 500 },
+        );
+
+        let id = GovernanceContract::create_proposal(
+            env.clone(),
+            voter.clone(),
+            String::from_str(&env, "Update quorum"),
+            String::from_str(&env, "Set quorum to 500"),
+            100,
+            600,
+            None,
+            None,
+            Vec::new(&env),
+            Some(payload),
+        )
+        .unwrap();
+
+        GovernanceContract::cast_vote(env.clone(), voter.clone(), id, Vote::Yes).unwrap();
+
+        env.ledger().set_timestamp(1_000 + 601);
+        GovernanceContract::finalise(env.clone(), id).unwrap();
+
+        GovernanceContract::execute(env.clone(), admin, id).unwrap();
+
+        let target = GovernanceContract::get_proposal(env.clone(), target_id).unwrap();
+        assert_eq!(target.quorum, 500);
+    }
+
+    #[test]
+    fn invalid_payload_rejected_at_creation() {
+        let env = Env::default();
+        let (_admin, voter, _token) = setup(&env);
+        env.ledger().set_timestamp(1_000);
+
+        let payload = ExecutionPayload::GovernanceParamUpdate(
+            types::GovernanceParam::MinProposalBalance { new_balance: -5 },
+        );
+
+        let result = GovernanceContract::create_proposal(
+            env.clone(),
+            voter,
+            String::from_str(&env, "Bad payload"),
+            String::from_str(&env, "Negative min balance"),
+            100,
+            600,
+            None,
+            None,
+            Vec::new(&env),
+            Some(payload),
+        );
+        assert_eq!(result, Err(ContractError::InsufficientBalance));
     }
 }
 
