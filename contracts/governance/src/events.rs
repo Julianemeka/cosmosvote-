@@ -68,6 +68,23 @@ impl GovernanceEvents {
         );
     }
 
+    /// Emitted when an admin extends the voting period of an active proposal
+    /// via `extend_proposal()`.
+    ///
+    /// Fields: `(proposal_id, old_end_time, new_end_time)` where
+    /// `new_end_time = old_end_time + additional_seconds`.
+    pub fn proposal_extended(
+        env: &Env,
+        proposal_id: u64,
+        old_end_time: u64,
+        new_end_time: u64,
+    ) {
+        env.events().publish(
+            (symbol_short!("gov"), symbol_short!("extend")),
+            (proposal_id, old_end_time, new_end_time),
+        );
+    }
+
     /// Emitted when a proposal is cancelled via `cancel()`.
     ///
     /// Fields: `(proposal_id, admin, voter_count, reason)` where `reason` is

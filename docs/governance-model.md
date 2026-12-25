@@ -280,6 +280,36 @@ Set `concentration_threshold_bps = 0` at initialization. No concentration check 
 
 ---
 
+## Voter Cap: `MAX_VOTER_COUNT`
+
+Each proposal accepts votes from at most `MAX_VOTER_COUNT = 10_000` distinct voters. The cap counts **unique voters** (addresses), not vote weight, and applies per proposal.
+
+### Behaviour at the Cap
+
+| Situation | Result |
+|-----------|--------|
+| New voter votes while `voter_count < 10_000` (e.g. the 10,000th voter, count 9999 → 10000) | Vote is recorded; `voter_count` increments |
+| New voter votes while `voter_count == 10_000` | Rejected with `Err(MaxVotersReached)`; no vote is recorded |
+| Existing voter re-votes | Rejected with the usual duplicate-vote error (each address votes once) |
+
+- Reaching the cap does **not** close the proposal: it stays **Active** until `end_time`, and `finalise()` remains callable as normal.
+- The rejected vote does not modify `votes_yes`, `votes_no`, `votes_abstain`, or `voter_count`.
+- The cap is a safety bound on per-proposal storage growth; it is independent of quorum and of the concentration circuit breaker.
+
+### Finalization After the Cap
+
+`finalise()` uses **only the votes recorded before the cap was reached** — the 10,000 accepted votes. Any vote attempt that returned `MaxVotersReached` is ignored when computing quorum and the Yes/No outcome:
+
+```
+total_votes = votes_yes + votes_no + votes_abstain   // from accepted votes only
+Pass  if total_votes >= proposal.quorum AND votes_yes > votes_no
+Reject otherwise
+```
+
+A proposal that reached the voter cap can therefore still Pass or be Rejected based on the votes already recorded; no new votes are needed (or accepted) to finalise it.
+
+---
+
 ## Related Docs
 
 - [`lifecycle.md`](./lifecycle.md) — state machine quick reference
